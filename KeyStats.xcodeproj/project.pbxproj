@@ -43,6 +43,7 @@
 		A1000032 /* StatsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000032 /* StatsModels.swift */; };
 		A1000033 /* KPSDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000033 /* KPSDetailView.swift */; };
 		A1000034 /* UpdateCheckCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000034 /* UpdateCheckCoordinator.swift */; };
+		A1000F01 /* KeyboardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F01 /* KeyboardLayout.swift */; };
 		B1000001 /* SyncModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001 /* SyncModels.swift */; };
 		B1000002 /* SyncCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000002 /* SyncCrypto.swift */; };
 		B1000003 /* SyncStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000003 /* SyncStorage.swift */; };
@@ -117,6 +118,7 @@
 		A2000032 /* StatsModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsModels.swift; sourceTree = "<group>"; };
 		A2000033 /* KPSDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KPSDetailView.swift; sourceTree = "<group>"; };
 		A2000034 /* UpdateCheckCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCheckCoordinator.swift; sourceTree = "<group>"; };
+		A2000F01 /* KeyboardLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardLayout.swift; sourceTree = "<group>"; };
 		B2000001 /* SyncModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncModels.swift; sourceTree = "<group>"; };
 		B2000002 /* SyncCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncCrypto.swift; sourceTree = "<group>"; };
 		B2000003 /* SyncStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncStorage.swift; sourceTree = "<group>"; };
@@ -216,6 +218,7 @@
 				A2000014 /* SettingsViewController.swift */,
 				A2000029 /* UpdateManager.swift */,
 				A2000034 /* UpdateCheckCoordinator.swift */,
+				A2000F01 /* KeyboardLayout.swift */,
 				A2000012 /* Localizable.strings */,
 				A2000006 /* Assets.xcassets */,
 				A2000007 /* Main.storyboard */,
@@ -411,6 +414,7 @@
 				A1000015 /* NotificationManager.swift in Sources */,
 				A1000029 /* UpdateManager.swift in Sources */,
 				A1000034 /* UpdateCheckCoordinator.swift in Sources */,
+				A1000F01 /* KeyboardLayout.swift in Sources */,
 				A1000030 /* KeyboardHeatmapWindowController.swift in Sources */,
 				A1000031 /* KeyboardHeatmapViewController.swift in Sources */,
 			);
