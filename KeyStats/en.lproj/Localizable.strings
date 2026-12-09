@@ -228,6 +228,7 @@
 "keyboardHeatmap.noData" = "No keyboard activity for this day";
 "keyboardHeatmap.appFilter" = "Filter by app";
 "keyboardHeatmap.layout" = "Keyboard layout";
+"keyboardHeatmap.layout.custom" = "Custom";
 "keyboardHeatmap.layout.auto" = "Auto (%@)";
 "keyboardHeatmap.allApps" = "All Apps";
 "keyboardHeatmap.appOption" = "%@ · %@ keys";

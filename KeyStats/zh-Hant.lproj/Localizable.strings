@@ -228,6 +228,7 @@
 "keyboardHeatmap.noData" = "當天暫無鍵盤活動";
 "keyboardHeatmap.appFilter" = "依 App 篩選";
 "keyboardHeatmap.layout" = "鍵盤配置";
+"keyboardHeatmap.layout.custom" = "自訂";
 "keyboardHeatmap.layout.auto" = "自動（%@）";
 "keyboardHeatmap.allApps" = "所有 App";
 "keyboardHeatmap.appOption" = "%@ · %@ 次按鍵";

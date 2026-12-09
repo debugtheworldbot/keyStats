@@ -394,9 +394,9 @@ final class KeyboardHeatmapViewController: NSViewController {
         let selectedApp = dayData.apps.first { $0.bundleId == selectedAppBundleId }
         let keyCounts = selectedApp.map { keyboardHeatmapCounts(from: $0.keyPressCounts) } ?? dayData.keyCounts
         let totalKeyPresses = selectedApp?.keyPresses ?? dayData.totalKeyPresses
-        let visibleCounts = keyCounts.filter { KeyboardHeatmapView.supportedKeyIDs.contains($0.key) }
-
         updateLayout()
+        let visibleCounts = keyCounts.filter { keyboardHeatmapView.supportedKeyIDs.contains($0.key) }
+
         keyboardHeatmapView.apply(keyCounts: visibleCounts)
 
         let totalFormatted = numberFormatter.string(from: NSNumber(value: totalKeyPresses)) ?? "\(totalKeyPresses)"
@@ -479,31 +479,38 @@ final class KeyboardHeatmapViewController: NSViewController {
 
     private func updateLayout() {
         let stored = UserDefaults.standard.string(forKey: Self.layoutDefaultsKey).flatMap(KeyboardLayout.init(rawValue:))
-        let detected = Self.detectActiveLayout()
-        layoutPopUp.item(at: 0)?.title = String(format: NSLocalizedString("keyboardHeatmap.layout.auto", comment: ""), detected.displayName)
+        let detected = Self.detectActiveRows()
+        let detectedKeys = detected.number + detected.top + detected.home + detected.bottom
+        let detectedName = KeyboardLayout.allCases.first { $0.rows.number + $0.rows.top + $0.rows.home + $0.rows.bottom == detectedKeys }?.displayName
+            ?? NSLocalizedString("keyboardHeatmap.layout.custom", comment: "")
+        layoutPopUp.item(at: 0)?.title = String(format: NSLocalizedString("keyboardHeatmap.layout.auto", comment: ""), detectedName)
         layoutPopUp.selectItem(at: stored.flatMap { KeyboardLayout.allCases.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
-        keyboardHeatmapView.keyboardLayout = stored ?? detected
+        keyboardHeatmapView.keyboardRows = stored?.rows ?? detected
     }
 
-    private static func detectActiveLayout() -> KeyboardLayout {
+    /// Rows built from what the active input source produces for each physical key; QWERTY if that fails.
+    private static func detectActiveRows() -> KeyboardRows {
         guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let dataPtr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return .qwerty }
+              let dataPtr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return KeyboardLayout.qwerty.rows }
         let layoutData = Unmanaged<CFData>.fromOpaque(dataPtr).takeUnretainedValue()
-        guard let layoutPtr = CFDataGetBytePtr(layoutData) else { return .qwerty }
+        guard let layoutPtr = CFDataGetBytePtr(layoutData) else { return KeyboardLayout.qwerty.rows }
         let keyboardLayout = unsafeBitCast(layoutPtr, to: UnsafePointer<UCKeyboardLayout>.self)
         let keyboardType = UInt32(LMGetKbdType())
 
-        return KeyboardLayout.detect { keyCode in
+        let rows = KeyboardRows.detected { keyCode, shift in
             var deadKeyState: UInt32 = 0
             var chars = [UniChar](repeating: 0, count: 4)
             var length = 0
+            let modifiers: UInt32 = shift ? UInt32(shiftKey >> 8) & 0xFF : 0
             let status = UCKeyTranslate(
-                keyboardLayout, UInt16(keyCode), UInt16(kUCKeyActionDown), 0, keyboardType,
+                keyboardLayout, UInt16(keyCode), UInt16(kUCKeyActionDown), modifiers, keyboardType,
                 UInt32(kUCKeyTranslateNoDeadKeysBit), &deadKeyState, chars.count, &length, &chars
             )
             guard status == noErr, length > 0 else { return nil }
-            return String(utf16CodeUnits: chars, count: length)
+            let character = String(utf16CodeUnits: chars, count: length).trimmingCharacters(in: .whitespacesAndNewlines)
+            return character.isEmpty ? nil : character
         }
+        return rows ?? KeyboardLayout.qwerty.rows
     }
 
     @objc private func layoutPickerChanged() {
@@ -939,22 +946,21 @@ private final class KeyboardHeatmapView: NSView {
         let fallbackCountIDs: [String]
     }
 
-    static let supportedKeyIDs: Set<String> = Set(makeLayout(.qwerty).flatMap { [$0.id] + $0.fallbackCountIDs })
+    var supportedKeyIDs: Set<String> { Set(layout.flatMap { [$0.id] + $0.fallbackCountIDs }) }
     private static let numberKeyIDs: Set<String> = Set((0...9).map(String.init))
     private static let layoutContentInset: CGFloat = 8
     private static let maximumKeyboardScale: CGFloat = 58
 
-    var keyboardLayout: KeyboardLayout = .qwerty {
+    var keyboardRows: KeyboardRows = KeyboardLayout.qwerty.rows {
         didSet {
-            guard keyboardLayout != oldValue else { return }
-            layout = Self.makeLayout(keyboardLayout)
+            guard keyboardRows != oldValue else { return }
+            layout = Self.makeLayout(keyboardRows)
             needsDisplay = true
         }
     }
-    private var layout: [KeySpec] = KeyboardHeatmapView.makeLayout(.qwerty)
+    private var layout: [KeySpec] = KeyboardHeatmapView.makeLayout(KeyboardLayout.qwerty.rows)
 
-    private static func makeLayout(_ keyboardLayout: KeyboardLayout) -> [KeySpec] {
-        let rows = keyboardLayout.rows
+    private static func makeLayout(_ rows: KeyboardRows) -> [KeySpec] {
         let keyGap: CGFloat = 0.15
         let rowGap: CGFloat = keyGap
         let rowStep: CGFloat = 1.0 + rowGap
@@ -1002,7 +1008,7 @@ private final class KeyboardHeatmapView: NSView {
             x += functionKeyWidth + keyGap
         }
         func keys(_ ids: [String]) -> [(id: String, label: String, width: CGFloat, symbolName: String?, fallbackCountIDs: [String])] {
-            ids.map { ($0, KeyboardLayout.label(for: $0), 1.0, nil, []) }
+            ids.map { ($0, rows.label(for: $0), 1.0, nil, []) }
         }
 
         let y1 = rowStep
