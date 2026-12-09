@@ -869,12 +869,22 @@ private final class KeyboardHeatmapView: NSView {
         let fallbackCountIDs: [String]
     }
 
-    static let supportedKeyIDs: Set<String> = Set(layout.flatMap { [$0.id] + $0.fallbackCountIDs })
+    static let supportedKeyIDs: Set<String> = Set(makeLayout(.qwerty).flatMap { [$0.id] + $0.fallbackCountIDs })
     private static let numberKeyIDs: Set<String> = Set((0...9).map(String.init))
     private static let layoutContentInset: CGFloat = 8
     private static let maximumKeyboardScale: CGFloat = 58
 
-    private static let layout: [KeySpec] = {
+    var keyboardLayout: KeyboardLayout = .qwerty {
+        didSet {
+            guard keyboardLayout != oldValue else { return }
+            layout = Self.makeLayout(keyboardLayout)
+            needsDisplay = true
+        }
+    }
+    private var layout: [KeySpec] = KeyboardHeatmapView.makeLayout(.qwerty)
+
+    private static func makeLayout(_ keyboardLayout: KeyboardLayout) -> [KeySpec] {
+        let rows = keyboardLayout.rows
         let keyGap: CGFloat = 0.15
         let rowGap: CGFloat = keyGap
         let rowStep: CGFloat = 1.0 + rowGap
@@ -921,33 +931,21 @@ private final class KeyboardHeatmapView: NSView {
             ))
             x += functionKeyWidth + keyGap
         }
+        func keys(_ ids: [String]) -> [(id: String, label: String, width: CGFloat, symbolName: String?, fallbackCountIDs: [String])] {
+            ids.map { ($0, KeyboardLayout.label(for: $0), 1.0, nil, []) }
+        }
+
         let y1 = rowStep
-        appendRow(y: y1, startX: 0, keys: [
-            ("`", "~\n`", 1.0, nil, []), ("1", "!\n1", 1.0, nil, []), ("2", "@\n2", 1.0, nil, []), ("3", "#\n3", 1.0, nil, []), ("4", "$\n4", 1.0, nil, []),
-            ("5", "%\n5", 1.0, nil, []), ("6", "^\n6", 1.0, nil, []), ("7", "&\n7", 1.0, nil, []), ("8", "*\n8", 1.0, nil, []), ("9", "(\n9", 1.0, nil, []),
-            ("0", ")\n0", 1.0, nil, []), ("-", "_\n-", 1.0, nil, []), ("=", "+\n=", 1.0, nil, []), ("Delete", "delete", deleteWidth, nil, [])
-        ])
+        appendRow(y: y1, startX: 0, keys: keys(rows.number) + [("Delete", "delete", deleteWidth, nil, [])])
 
         let y2 = y1 + rowStep
-        appendRow(y: y2, startX: 0, keys: [
-            ("Tab", "tab", 1.45, nil, []), ("Q", "Q", 1.0, nil, []), ("W", "W", 1.0, nil, []), ("E", "E", 1.0, nil, []), ("R", "R", 1.0, nil, []),
-            ("T", "T", 1.0, nil, []), ("Y", "Y", 1.0, nil, []), ("U", "U", 1.0, nil, []), ("I", "I", 1.0, nil, []), ("O", "O", 1.0, nil, []),
-            ("P", "P", 1.0, nil, []), ("[", "{\n[", 1.0, nil, []), ("]", "}\n]", 1.0, nil, []), ("\\", "|\n\\", backslashWidth, nil, [])
-        ])
+        appendRow(y: y2, startX: 0, keys: [("Tab", "tab", 1.45, nil, [])] + keys(rows.top) + [("\\", "|\n\\", backslashWidth, nil, [])])
 
         let y3 = y2 + rowStep
-        appendRow(y: y3, startX: 0, keys: [
-            ("CapsLock", "caps lock", 1.8, nil, []), ("A", "A", 1.0, nil, []), ("S", "S", 1.0, nil, []), ("D", "D", 1.0, nil, []), ("F", "F", 1.0, nil, []),
-            ("G", "G", 1.0, nil, []), ("H", "H", 1.0, nil, []), ("J", "J", 1.0, nil, []), ("K", "K", 1.0, nil, []), ("L", "L", 1.0, nil, []),
-            (";", ":\n;", 1.0, nil, []), ("'", "\"\n'", 1.0, nil, []), ("Return", "return", 2.58, nil, [])
-        ])
+        appendRow(y: y3, startX: 0, keys: [("CapsLock", "caps lock", 1.8, nil, [])] + keys(rows.home) + [("Return", "return", 2.58, nil, [])])
 
         let y4 = y3 + rowStep
-        appendRow(y: y4, startX: 0, keys: [
-            ("LeftShift", "", 2.45, "shift", ["Shift"]), ("Z", "Z", 1.0, nil, []), ("X", "X", 1.0, nil, []), ("C", "C", 1.0, nil, []), ("V", "V", 1.0, nil, []),
-            ("B", "B", 1.0, nil, []), ("N", "N", 1.0, nil, []), ("M", "M", 1.0, nil, []), (",", "<\n,", 1.0, nil, []), (".", ">\n.", 1.0, nil, []),
-            ("/", "?\n/", 1.0, nil, []), ("RightShift", "", rightShiftWidth, "shift", [])
-        ])
+        appendRow(y: y4, startX: 0, keys: [("LeftShift", "", 2.45, "shift", ["Shift"])] + keys(rows.bottom) + [("RightShift", "", rightShiftWidth, "shift", [])])
 
         let y5 = y4 + rowStep
         var bottomX: CGFloat = 0
@@ -983,7 +981,7 @@ private final class KeyboardHeatmapView: NSView {
         items.append(KeySpec(id: "Right", label: "▶", frameUnits: CGRect(x: arrowStartX + arrowStep * 2, y: y5, width: arrowWidth, height: 1.0), symbolName: nil, fallbackCountIDs: []))
 
         return items
-    }()
+    }
 
     private var keyCounts: [String: Int] = [:]
     private var maxCount: Int = 0
@@ -1030,7 +1028,7 @@ private final class KeyboardHeatmapView: NSView {
         guard let metrics = renderMetrics() else { return }
 
         let isDarkMode = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        for key in Self.layout {
+        for key in layout {
             let frame = keyFrame(for: key, metrics: metrics)
 
             let count = count(for: key)
@@ -1056,19 +1054,19 @@ private final class KeyboardHeatmapView: NSView {
         }
     }
 
-    private static func layoutBounds() -> CGRect {
-        Self.layout.reduce(into: CGRect.null) { partialResult, key in
+    private func keyboardBounds() -> CGRect {
+        layout.reduce(into: CGRect.null) { partialResult, key in
             partialResult = partialResult.union(key.frameUnits)
         }
     }
 
     private func renderMetrics() -> RenderMetrics? {
-        guard !Self.layout.isEmpty else { return nil }
+        guard !layout.isEmpty else { return nil }
 
         let availableBounds = bounds.insetBy(dx: Self.layoutContentInset, dy: Self.layoutContentInset)
         guard availableBounds.width > 0, availableBounds.height > 0 else { return nil }
 
-        let layoutBounds = Self.layoutBounds()
+        let layoutBounds = keyboardBounds()
         let scaleX = availableBounds.width / layoutBounds.width
         let scaleY = availableBounds.height / layoutBounds.height
         let scale = min(scaleX, scaleY, Self.maximumKeyboardScale)
