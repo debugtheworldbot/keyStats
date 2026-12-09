@@ -78,6 +78,7 @@ final class KeyboardHeatmapViewController: NSViewController {
     private var pendingRefresh = false
     private var isDayTransitionAnimating = false
     private var appearanceObservation: NSKeyValueObservation?
+    private var inputSourceObserver: NSObjectProtocol?
     private lazy var datePickerPopover: NSPopover = makeDatePickerPopover()
     private lazy var datePickerViewController: HeatmapDatePickerPopoverViewController = {
         let viewController = HeatmapDatePickerPopoverViewController()
@@ -121,6 +122,14 @@ final class KeyboardHeatmapViewController: NSViewController {
         refreshData()
         updateAppearance()
 
+        inputSourceObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updateLayout()
+        }
+
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
                 self?.updateAppearance()
@@ -142,6 +151,9 @@ final class KeyboardHeatmapViewController: NSViewController {
     deinit {
         stopLiveUpdates()
         appearanceObservation = nil
+        if let inputSourceObserver {
+            DistributedNotificationCenter.default().removeObserver(inputSourceObserver)
+        }
     }
 
     private func setupUI() {
