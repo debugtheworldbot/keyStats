@@ -1,4 +1,5 @@
 import Cocoa
+import Carbon
 import UniformTypeIdentifiers
 
 private func resolvedCGColor(_ color: NSColor, for view: NSView) -> CGColor {
@@ -53,6 +54,8 @@ final class KeyboardHeatmapViewController: NSViewController {
     private var titleLabel: NSTextField!
     private var subtitleLabel: NSTextField!
     private var appFilterPopUp: NSPopUpButton!
+    private var layoutPopUp: NSPopUpButton!
+    private static let layoutDefaultsKey = "heatmapKeyboardLayout"
     private var previousDayButton: NSButton!
     private var nextDayButton: NSButton!
     private var backToTodayButton: NSButton!
@@ -188,9 +191,23 @@ final class KeyboardHeatmapViewController: NSViewController {
         appFilterPopUp.widthAnchor.constraint(equalToConstant: 240).isActive = true
         appFilterPopUp.cell?.lineBreakMode = .byTruncatingTail
 
+        layoutPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+        layoutPopUp.translatesAutoresizingMaskIntoConstraints = false
+        layoutPopUp.bezelStyle = .rounded
+        layoutPopUp.target = self
+        layoutPopUp.action = #selector(layoutPickerChanged)
+        layoutPopUp.setAccessibilityLabel(NSLocalizedString("keyboardHeatmap.layout", comment: ""))
+        layoutPopUp.toolTip = NSLocalizedString("keyboardHeatmap.layout", comment: "")
+        layoutPopUp.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        layoutPopUp.addItem(withTitle: "")
+        for layout in KeyboardLayout.allCases {
+            layoutPopUp.addItem(withTitle: layout.displayName)
+            layoutPopUp.lastItem?.representedObject = layout.rawValue
+        }
+
         let headerSpacer = NSView()
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let headerRow = NSStackView(views: [headerStack, headerSpacer, appFilterPopUp])
+        let headerRow = NSStackView(views: [headerStack, headerSpacer, layoutPopUp, appFilterPopUp])
         headerRow.orientation = .horizontal
         headerRow.alignment = .centerY
         headerRow.spacing = 16
@@ -367,6 +384,7 @@ final class KeyboardHeatmapViewController: NSViewController {
         let totalKeyPresses = selectedApp?.keyPresses ?? dayData.totalKeyPresses
         let visibleCounts = keyCounts.filter { KeyboardHeatmapView.supportedKeyIDs.contains($0.key) }
 
+        updateLayout()
         keyboardHeatmapView.apply(keyCounts: visibleCounts)
 
         let totalFormatted = numberFormatter.string(from: NSNumber(value: totalKeyPresses)) ?? "\(totalKeyPresses)"
@@ -445,6 +463,46 @@ final class KeyboardHeatmapViewController: NSViewController {
         icon.size = NSSize(width: 16, height: 16)
         appIconCache[bundleId] = icon
         return icon
+    }
+
+    private func updateLayout() {
+        let stored = UserDefaults.standard.string(forKey: Self.layoutDefaultsKey).flatMap(KeyboardLayout.init(rawValue:))
+        let detected = Self.detectActiveLayout()
+        layoutPopUp.item(at: 0)?.title = String(format: NSLocalizedString("keyboardHeatmap.layout.auto", comment: ""), detected.displayName)
+        layoutPopUp.selectItem(at: stored.flatMap { KeyboardLayout.allCases.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
+        keyboardHeatmapView.keyboardLayout = stored ?? detected
+    }
+
+    private static func detectActiveLayout() -> KeyboardLayout {
+        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let dataPtr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return .qwerty }
+        let layoutData = Unmanaged<CFData>.fromOpaque(dataPtr).takeUnretainedValue()
+        guard let layoutPtr = CFDataGetBytePtr(layoutData) else { return .qwerty }
+        let keyboardLayout = unsafeBitCast(layoutPtr, to: UnsafePointer<UCKeyboardLayout>.self)
+        let keyboardType = UInt32(LMGetKbdType())
+
+        return KeyboardLayout.detect { keyCode in
+            var deadKeyState: UInt32 = 0
+            var chars = [UniChar](repeating: 0, count: 4)
+            var length = 0
+            let status = UCKeyTranslate(
+                keyboardLayout, UInt16(keyCode), UInt16(kUCKeyActionDown), 0, keyboardType,
+                UInt32(kUCKeyTranslateNoDeadKeysBit), &deadKeyState, chars.count, &length, &chars
+            )
+            guard status == noErr, length > 0 else { return nil }
+            return String(utf16CodeUnits: chars, count: length)
+        }
+    }
+
+    @objc private func layoutPickerChanged() {
+        let raw = layoutPopUp.selectedItem?.representedObject as? String
+        if let raw {
+            UserDefaults.standard.set(raw, forKey: Self.layoutDefaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.layoutDefaultsKey)
+        }
+        AppDelegate.trackClick("keyboard_heatmap_layout", properties: ["layout": raw ?? "auto"])
+        refreshData()
     }
 
     @objc private func appFilterChanged() {

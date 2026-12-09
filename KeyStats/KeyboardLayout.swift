@@ -6,6 +6,16 @@ import Foundation
 enum KeyboardLayout: String, CaseIterable {
     case qwerty, colemak, colemakDH, dvorak, workman
 
+    var displayName: String {
+        switch self {
+        case .qwerty: return "QWERTY"
+        case .colemak: return "Colemak"
+        case .colemakDH: return "Colemak-DH"
+        case .dvorak: return "Dvorak"
+        case .workman: return "Workman"
+        }
+    }
+
     private static let qwertyNumber = ["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="]
 
     var rows: (number: [String], top: [String], home: [String], bottom: [String]) {

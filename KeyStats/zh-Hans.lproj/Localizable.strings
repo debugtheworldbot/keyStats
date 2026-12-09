@@ -227,6 +227,8 @@
 "keyboardHeatmap.backToToday" = "回到今天";
 "keyboardHeatmap.noData" = "当天暂无键盘活动";
 "keyboardHeatmap.appFilter" = "按 App 筛选";
+"keyboardHeatmap.layout" = "键盘布局";
+"keyboardHeatmap.layout.auto" = "自动（%@）";
 "keyboardHeatmap.allApps" = "所有 App";
 "keyboardHeatmap.appOption" = "%@ · %@ 次按键";
 "keyboardHeatmap.noAppData" = "此 App 暂无按键分布数据";
