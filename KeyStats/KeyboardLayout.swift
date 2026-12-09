@@ -22,9 +22,9 @@ struct KeyboardRows: Equatable {
         func ids(_ codes: [Int]) -> [String]? {
             var result: [String] = []
             for code in codes {
-                guard let base = character(code, false)?.uppercased(), !base.isEmpty else { return nil }
+                guard let base = character(code, false).map(singleCharacterKeyID), !base.isEmpty else { return nil }
                 result.append(base)
-                if let shift = character(code, true)?.uppercased(), shift != base { shifted[base] = shift }
+                if let shift = character(code, true).map(singleCharacterKeyID), shift != base { shifted[base] = shift }
             }
             return result
         }

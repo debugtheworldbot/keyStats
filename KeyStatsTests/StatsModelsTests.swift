@@ -137,6 +137,16 @@ final class StatsModelsTests: XCTestCase {
         XCTAssertEqual(stats.inputRatio, 3.0, accuracy: 0.0001)
     }
 
+    func testKeyboardHeatmapKeepsMinusKey() {
+        XCTAssertEqual(keyboardHeatmapCounts(from: ["-": 4, "Cmd+-": 2])["-"], 6)
+    }
+
+    func testKeyboardHeatmapKeepsKeysWhoseUppercaseIsLonger() {
+        XCTAssertEqual(keyboardHeatmapCounts(from: ["ß": 3])["ß"], 3)
+        XCTAssertEqual(singleCharacterKeyID("ß"), "ß")
+        XCTAssertEqual(singleCharacterKeyID("a"), "A")
+    }
+
     func testKeyboardHeatmapAggregationSeparatesLeftAndRightModifierKeys() {
         let aggregated = keyboardHeatmapCounts(from: [
             "LeftShift+A": 3,
