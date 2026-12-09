@@ -30,24 +30,36 @@ final class KeyboardLayoutTests: XCTestCase {
     }
 
     func testLabelForSymbolAndLetter() {
-        XCTAssertEqual(KeyboardLayout.label(for: "A"), "A")
-        XCTAssertEqual(KeyboardLayout.label(for: ";"), ":\n;")
-        XCTAssertEqual(KeyboardLayout.label(for: "1"), "!\n1")
+        let rows = KeyboardLayout.qwerty.rows
+        XCTAssertEqual(rows.label(for: "A"), "A")
+        XCTAssertEqual(rows.label(for: ";"), ":\n;")
+        XCTAssertEqual(rows.label(for: "1"), "!\n1")
     }
 
-    func testDetectEachLayoutFromSyntheticMapping() {
+    func testDetectedRowsMatchPresetFromSyntheticMapping() {
         for layout in KeyboardLayout.allCases {
             let map = mapping(for: layout)
-            XCTAssertEqual(KeyboardLayout.detect(character: { map[$0]?.lowercased() }), layout)
+            let shifted = layout.rows.shifted
+            let detected = KeyboardRows.detected { code, shift in
+                guard let id = map[code] else { return nil }
+                return shift ? (shifted[id] ?? id) : id.lowercased()
+            }
+            XCTAssertEqual(detected, layout.rows, "\(layout)")
         }
     }
 
-    func testDetectFallsBackToQwertyForUnknown() {
-        XCTAssertEqual(KeyboardLayout.detect(character: { _ in "Я" }), .qwerty)
-        XCTAssertEqual(KeyboardLayout.detect(character: { _ in nil }), .qwerty)
+    func testDetectedHandlesCustomLayoutWithNonAsciiKeys() {
+        var map = mapping(for: .qwerty)
+        map[18] = "&"; map[19] = "é"; map[0] = "Q"; map[12] = "A"
+        let detected = KeyboardRows.detected { code, _ in map[code]?.lowercased() }
+        XCTAssertEqual(detected?.number[1], "&")
+        XCTAssertEqual(detected?.number[2], "É")
+        XCTAssertEqual(detected?.home[0], "Q")
+        XCTAssertEqual(detected?.top[0], "A")
+    }
 
-        var azerty = mapping(for: .qwerty)
-        azerty[0] = "Q"; azerty[12] = "A"; azerty[6] = "W"; azerty[13] = "Z"
-        XCTAssertEqual(KeyboardLayout.detect(character: { azerty[$0] }), .qwerty)
+    func testDetectedReturnsNilForMissingOrDuplicateKeys() {
+        XCTAssertNil(KeyboardRows.detected { _, _ in nil })
+        XCTAssertNil(KeyboardRows.detected { _, _ in "a" })
     }
 }

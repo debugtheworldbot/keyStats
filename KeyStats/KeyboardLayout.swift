@@ -1,5 +1,42 @@
 import Foundation
 
+/// The four rows of keys the heatmap draws, as character IDs, plus the shifted legend for each.
+struct KeyboardRows: Equatable {
+    var number: [String]
+    var top: [String]
+    var home: [String]
+    var bottom: [String]
+    var shifted: [String: String]
+
+    /// Key legend: the key itself, or "<shifted>\n<id>" when Shift produces a different character.
+    func label(for id: String) -> String {
+        guard let shift = shifted[id], shift != id else { return id }
+        return "\(shift)\n\(id)"
+    }
+
+    /// Builds the rows from what the active input source produces for each physical key
+    /// (`character(keyCode, shift)`). Returns nil if any key has no character or IDs collide,
+    /// so callers can fall back to a preset.
+    static func detected(character: (_ keyCode: Int, _ shift: Bool) -> String?) -> KeyboardRows? {
+        var shifted: [String: String] = [:]
+        func ids(_ codes: [Int]) -> [String]? {
+            var result: [String] = []
+            for code in codes {
+                guard let base = character(code, false)?.uppercased(), !base.isEmpty else { return nil }
+                result.append(base)
+                if let shift = character(code, true)?.uppercased(), shift != base { shifted[base] = shift }
+            }
+            return result
+        }
+        let codes = KeyboardLayout.physicalKeyCodes
+        guard let number = ids(codes.number), let top = ids(codes.top),
+              let home = ids(codes.home), let bottom = ids(codes.bottom) else { return nil }
+        let all = number + top + home + bottom
+        guard Set(all).count == all.count else { return nil }
+        return KeyboardRows(number: number, top: top, home: home, bottom: bottom, shifted: shifted)
+    }
+}
+
 /// Letter/punctuation arrangements for the keyboard heatmap.
 /// Key counts are keyed by the character the active macOS layout produces,
 /// so a layout is only a different placement of the same character IDs.
@@ -18,7 +55,12 @@ enum KeyboardLayout: String, CaseIterable {
 
     private static let qwertyNumber = ["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="]
 
-    var rows: (number: [String], top: [String], home: [String], bottom: [String]) {
+    var rows: KeyboardRows {
+        let r = presetRows
+        return KeyboardRows(number: r.0, top: r.1, home: r.2, bottom: r.3, shifted: Self.shifted)
+    }
+
+    private var presetRows: ([String], [String], [String], [String]) {
         func split(_ s: String) -> [String] { s.split(separator: " ").map(String.init) }
         switch self {
         case .qwerty:
@@ -46,26 +88,4 @@ enum KeyboardLayout: String, CaseIterable {
         "`": "~", "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")",
         "-": "_", "=": "+", "[": "{", "]": "}", ";": ":", "'": "\"", ",": "<", ".": ">", "/": "?"
     ]
-
-    /// Key legend: letters as-is, symbols/digits as "<shifted>\n<id>".
-    static func label(for id: String) -> String {
-        guard let shift = shifted[id] else { return id }
-        return "\(shift)\n\(id)"
-    }
-
-    /// Picks the layout whose positions best match the characters the active input source
-    /// produces for each physical key. Falls back to QWERTY when nothing matches well.
-    static func detect(character: (Int) -> String?) -> KeyboardLayout {
-        let codes = physicalKeyCodes
-        let allCodes = codes.number + codes.top + codes.home + codes.bottom
-        let observed = allCodes.map { character($0)?.uppercased() }
-        var best: (layout: KeyboardLayout, score: Int) = (.qwerty, -1)
-        for layout in allCases {
-            let r = layout.rows
-            let expected = r.number + r.top + r.home + r.bottom
-            let score = zip(observed, expected).filter { $0 == $1 }.count
-            if score > best.score { best = (layout, score) }
-        }
-        return best.score * 5 >= allCodes.count * 4 ? best.layout : .qwerty
-    }
 }
