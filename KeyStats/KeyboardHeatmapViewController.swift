@@ -1,4 +1,5 @@
 import Cocoa
+import Carbon
 import UniformTypeIdentifiers
 
 private func resolvedCGColor(_ color: NSColor, for view: NSView) -> CGColor {
@@ -53,6 +54,8 @@ final class KeyboardHeatmapViewController: NSViewController {
     private var titleLabel: NSTextField!
     private var subtitleLabel: NSTextField!
     private var appFilterPopUp: NSPopUpButton!
+    private var layoutPopUp: NSPopUpButton!
+    private static let layoutDefaultsKey = "heatmapKeyboardLayout"
     private var previousDayButton: NSButton!
     private var nextDayButton: NSButton!
     private var backToTodayButton: NSButton!
@@ -75,6 +78,7 @@ final class KeyboardHeatmapViewController: NSViewController {
     private var pendingRefresh = false
     private var isDayTransitionAnimating = false
     private var appearanceObservation: NSKeyValueObservation?
+    private var inputSourceObserver: NSObjectProtocol?
     private lazy var datePickerPopover: NSPopover = makeDatePickerPopover()
     private lazy var datePickerViewController: HeatmapDatePickerPopoverViewController = {
         let viewController = HeatmapDatePickerPopoverViewController()
@@ -118,6 +122,14 @@ final class KeyboardHeatmapViewController: NSViewController {
         refreshData()
         updateAppearance()
 
+        inputSourceObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updateLayout()
+        }
+
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
                 self?.updateAppearance()
@@ -139,6 +151,9 @@ final class KeyboardHeatmapViewController: NSViewController {
     deinit {
         stopLiveUpdates()
         appearanceObservation = nil
+        if let inputSourceObserver {
+            DistributedNotificationCenter.default().removeObserver(inputSourceObserver)
+        }
     }
 
     private func setupUI() {
@@ -188,9 +203,23 @@ final class KeyboardHeatmapViewController: NSViewController {
         appFilterPopUp.widthAnchor.constraint(equalToConstant: 240).isActive = true
         appFilterPopUp.cell?.lineBreakMode = .byTruncatingTail
 
+        layoutPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+        layoutPopUp.translatesAutoresizingMaskIntoConstraints = false
+        layoutPopUp.bezelStyle = .rounded
+        layoutPopUp.target = self
+        layoutPopUp.action = #selector(layoutPickerChanged)
+        layoutPopUp.setAccessibilityLabel(NSLocalizedString("keyboardHeatmap.layout", comment: ""))
+        layoutPopUp.toolTip = NSLocalizedString("keyboardHeatmap.layout", comment: "")
+        layoutPopUp.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        layoutPopUp.addItem(withTitle: "")
+        for layout in KeyboardLayout.allCases {
+            layoutPopUp.addItem(withTitle: layout.displayName)
+            layoutPopUp.lastItem?.representedObject = layout.rawValue
+        }
+
         let headerSpacer = NSView()
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let headerRow = NSStackView(views: [headerStack, headerSpacer, appFilterPopUp])
+        let headerRow = NSStackView(views: [headerStack, headerSpacer, layoutPopUp, appFilterPopUp])
         headerRow.orientation = .horizontal
         headerRow.alignment = .centerY
         headerRow.spacing = 16
@@ -365,7 +394,8 @@ final class KeyboardHeatmapViewController: NSViewController {
         let selectedApp = dayData.apps.first { $0.bundleId == selectedAppBundleId }
         let keyCounts = selectedApp.map { keyboardHeatmapCounts(from: $0.keyPressCounts) } ?? dayData.keyCounts
         let totalKeyPresses = selectedApp?.keyPresses ?? dayData.totalKeyPresses
-        let visibleCounts = keyCounts.filter { KeyboardHeatmapView.supportedKeyIDs.contains($0.key) }
+        updateLayout()
+        let visibleCounts = keyCounts.filter { keyboardHeatmapView.supportedKeyIDs.contains($0.key) }
 
         keyboardHeatmapView.apply(keyCounts: visibleCounts)
 
@@ -445,6 +475,53 @@ final class KeyboardHeatmapViewController: NSViewController {
         icon.size = NSSize(width: 16, height: 16)
         appIconCache[bundleId] = icon
         return icon
+    }
+
+    private func updateLayout() {
+        let stored = UserDefaults.standard.string(forKey: Self.layoutDefaultsKey).flatMap(KeyboardLayout.init(rawValue:))
+        let detected = Self.detectActiveRows()
+        let detectedKeys = detected.number + detected.top + detected.home + detected.bottom
+        let detectedName = KeyboardLayout.allCases.first { $0.rows.number + $0.rows.top + $0.rows.home + $0.rows.bottom == detectedKeys }?.displayName
+            ?? NSLocalizedString("keyboardHeatmap.layout.custom", comment: "")
+        layoutPopUp.item(at: 0)?.title = String(format: NSLocalizedString("keyboardHeatmap.layout.auto", comment: ""), detectedName)
+        layoutPopUp.selectItem(at: stored.flatMap { KeyboardLayout.allCases.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
+        keyboardHeatmapView.keyboardRows = stored?.rows ?? detected
+    }
+
+    /// Rows built from what the active input source produces for each physical key; QWERTY if that fails.
+    private static func detectActiveRows() -> KeyboardRows {
+        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let dataPtr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return KeyboardLayout.qwerty.rows }
+        let layoutData = Unmanaged<CFData>.fromOpaque(dataPtr).takeUnretainedValue()
+        guard let layoutPtr = CFDataGetBytePtr(layoutData) else { return KeyboardLayout.qwerty.rows }
+        let keyboardLayout = unsafeBitCast(layoutPtr, to: UnsafePointer<UCKeyboardLayout>.self)
+        let keyboardType = UInt32(LMGetKbdType())
+
+        let rows = KeyboardRows.detected { keyCode, shift in
+            var deadKeyState: UInt32 = 0
+            var chars = [UniChar](repeating: 0, count: 4)
+            var length = 0
+            let modifiers: UInt32 = shift ? UInt32(shiftKey >> 8) & 0xFF : 0
+            let status = UCKeyTranslate(
+                keyboardLayout, UInt16(keyCode), UInt16(kUCKeyActionDown), modifiers, keyboardType,
+                UInt32(kUCKeyTranslateNoDeadKeysBit), &deadKeyState, chars.count, &length, &chars
+            )
+            guard status == noErr, length > 0 else { return nil }
+            let character = String(utf16CodeUnits: chars, count: length).trimmingCharacters(in: .whitespacesAndNewlines)
+            return character.isEmpty ? nil : character
+        }
+        return rows ?? KeyboardLayout.qwerty.rows
+    }
+
+    @objc private func layoutPickerChanged() {
+        let raw = layoutPopUp.selectedItem?.representedObject as? String
+        if let raw {
+            UserDefaults.standard.set(raw, forKey: Self.layoutDefaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.layoutDefaultsKey)
+        }
+        AppDelegate.trackClick("keyboard_heatmap_layout", properties: ["layout": raw ?? "auto"])
+        refreshData()
     }
 
     @objc private func appFilterChanged() {
@@ -869,12 +946,21 @@ private final class KeyboardHeatmapView: NSView {
         let fallbackCountIDs: [String]
     }
 
-    static let supportedKeyIDs: Set<String> = Set(layout.flatMap { [$0.id] + $0.fallbackCountIDs })
+    var supportedKeyIDs: Set<String> { Set(layout.flatMap { [$0.id] + $0.fallbackCountIDs }) }
     private static let numberKeyIDs: Set<String> = Set((0...9).map(String.init))
     private static let layoutContentInset: CGFloat = 8
     private static let maximumKeyboardScale: CGFloat = 58
 
-    private static let layout: [KeySpec] = {
+    var keyboardRows: KeyboardRows = KeyboardLayout.qwerty.rows {
+        didSet {
+            guard keyboardRows != oldValue else { return }
+            layout = Self.makeLayout(keyboardRows)
+            needsDisplay = true
+        }
+    }
+    private var layout: [KeySpec] = KeyboardHeatmapView.makeLayout(KeyboardLayout.qwerty.rows)
+
+    private static func makeLayout(_ rows: KeyboardRows) -> [KeySpec] {
         let keyGap: CGFloat = 0.15
         let rowGap: CGFloat = keyGap
         let rowStep: CGFloat = 1.0 + rowGap
@@ -921,33 +1007,21 @@ private final class KeyboardHeatmapView: NSView {
             ))
             x += functionKeyWidth + keyGap
         }
+        func keys(_ ids: [String]) -> [(id: String, label: String, width: CGFloat, symbolName: String?, fallbackCountIDs: [String])] {
+            ids.map { ($0, rows.label(for: $0), 1.0, nil, []) }
+        }
+
         let y1 = rowStep
-        appendRow(y: y1, startX: 0, keys: [
-            ("`", "~\n`", 1.0, nil, []), ("1", "!\n1", 1.0, nil, []), ("2", "@\n2", 1.0, nil, []), ("3", "#\n3", 1.0, nil, []), ("4", "$\n4", 1.0, nil, []),
-            ("5", "%\n5", 1.0, nil, []), ("6", "^\n6", 1.0, nil, []), ("7", "&\n7", 1.0, nil, []), ("8", "*\n8", 1.0, nil, []), ("9", "(\n9", 1.0, nil, []),
-            ("0", ")\n0", 1.0, nil, []), ("-", "_\n-", 1.0, nil, []), ("=", "+\n=", 1.0, nil, []), ("Delete", "delete", deleteWidth, nil, [])
-        ])
+        appendRow(y: y1, startX: 0, keys: keys(rows.number) + [("Delete", "delete", deleteWidth, nil, [])])
 
         let y2 = y1 + rowStep
-        appendRow(y: y2, startX: 0, keys: [
-            ("Tab", "tab", 1.45, nil, []), ("Q", "Q", 1.0, nil, []), ("W", "W", 1.0, nil, []), ("E", "E", 1.0, nil, []), ("R", "R", 1.0, nil, []),
-            ("T", "T", 1.0, nil, []), ("Y", "Y", 1.0, nil, []), ("U", "U", 1.0, nil, []), ("I", "I", 1.0, nil, []), ("O", "O", 1.0, nil, []),
-            ("P", "P", 1.0, nil, []), ("[", "{\n[", 1.0, nil, []), ("]", "}\n]", 1.0, nil, []), ("\\", "|\n\\", backslashWidth, nil, [])
-        ])
+        appendRow(y: y2, startX: 0, keys: [("Tab", "tab", 1.45, nil, [])] + keys(rows.top) + [("\\", "|\n\\", backslashWidth, nil, [])])
 
         let y3 = y2 + rowStep
-        appendRow(y: y3, startX: 0, keys: [
-            ("CapsLock", "caps lock", 1.8, nil, []), ("A", "A", 1.0, nil, []), ("S", "S", 1.0, nil, []), ("D", "D", 1.0, nil, []), ("F", "F", 1.0, nil, []),
-            ("G", "G", 1.0, nil, []), ("H", "H", 1.0, nil, []), ("J", "J", 1.0, nil, []), ("K", "K", 1.0, nil, []), ("L", "L", 1.0, nil, []),
-            (";", ":\n;", 1.0, nil, []), ("'", "\"\n'", 1.0, nil, []), ("Return", "return", 2.58, nil, [])
-        ])
+        appendRow(y: y3, startX: 0, keys: [("CapsLock", "caps lock", 1.8, nil, [])] + keys(rows.home) + [("Return", "return", 2.58, nil, [])])
 
         let y4 = y3 + rowStep
-        appendRow(y: y4, startX: 0, keys: [
-            ("LeftShift", "", 2.45, "shift", ["Shift"]), ("Z", "Z", 1.0, nil, []), ("X", "X", 1.0, nil, []), ("C", "C", 1.0, nil, []), ("V", "V", 1.0, nil, []),
-            ("B", "B", 1.0, nil, []), ("N", "N", 1.0, nil, []), ("M", "M", 1.0, nil, []), (",", "<\n,", 1.0, nil, []), (".", ">\n.", 1.0, nil, []),
-            ("/", "?\n/", 1.0, nil, []), ("RightShift", "", rightShiftWidth, "shift", [])
-        ])
+        appendRow(y: y4, startX: 0, keys: [("LeftShift", "", 2.45, "shift", ["Shift"])] + keys(rows.bottom) + [("RightShift", "", rightShiftWidth, "shift", [])])
 
         let y5 = y4 + rowStep
         var bottomX: CGFloat = 0
@@ -983,7 +1057,7 @@ private final class KeyboardHeatmapView: NSView {
         items.append(KeySpec(id: "Right", label: "▶", frameUnits: CGRect(x: arrowStartX + arrowStep * 2, y: y5, width: arrowWidth, height: 1.0), symbolName: nil, fallbackCountIDs: []))
 
         return items
-    }()
+    }
 
     private var keyCounts: [String: Int] = [:]
     private var maxCount: Int = 0
@@ -1030,7 +1104,7 @@ private final class KeyboardHeatmapView: NSView {
         guard let metrics = renderMetrics() else { return }
 
         let isDarkMode = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        for key in Self.layout {
+        for key in layout {
             let frame = keyFrame(for: key, metrics: metrics)
 
             let count = count(for: key)
@@ -1056,19 +1130,19 @@ private final class KeyboardHeatmapView: NSView {
         }
     }
 
-    private static func layoutBounds() -> CGRect {
-        Self.layout.reduce(into: CGRect.null) { partialResult, key in
+    private func keyboardBounds() -> CGRect {
+        layout.reduce(into: CGRect.null) { partialResult, key in
             partialResult = partialResult.union(key.frameUnits)
         }
     }
 
     private func renderMetrics() -> RenderMetrics? {
-        guard !Self.layout.isEmpty else { return nil }
+        guard !layout.isEmpty else { return nil }
 
         let availableBounds = bounds.insetBy(dx: Self.layoutContentInset, dy: Self.layoutContentInset)
         guard availableBounds.width > 0, availableBounds.height > 0 else { return nil }
 
-        let layoutBounds = Self.layoutBounds()
+        let layoutBounds = keyboardBounds()
         let scaleX = availableBounds.width / layoutBounds.width
         let scaleY = availableBounds.height / layoutBounds.height
         let scale = min(scaleX, scaleY, Self.maximumKeyboardScale)

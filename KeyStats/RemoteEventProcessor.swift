@@ -217,6 +217,6 @@ final class InputEventDecoder {
         if cleaned == " " { return "Space" }
         if cleaned == "\t" { return "Tab" }
         if cleaned == "\r" { return "Return" }
-        return cleaned.uppercased()
+        return singleCharacterKeyID(cleaned)
     }
 }

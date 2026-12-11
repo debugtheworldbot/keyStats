@@ -394,9 +394,21 @@ func normalizedKeyBreakdownDisplayPart(_ rawPart: String) -> String {
     }
 }
 
+/// Uppercased single-character key ID; keeps the original when uppercasing would
+/// make it longer (e.g. "ß" → "SS"), so the ID stays one character.
+func singleCharacterKeyID(_ key: String) -> String {
+    let upper = key.uppercased()
+    return upper.count == key.count ? upper : key
+}
+
 func normalizedKeyboardHeatmapDisplayKey(_ rawKey: String) -> String? {
     let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
+
+    // Check before stripping "-" and " " below, which would erase the "-" key.
+    if trimmed.count == 1 {
+        return singleCharacterKeyID(trimmed)
+    }
 
     let collapsed = trimmed
         .replacingOccurrences(of: " ", with: "")

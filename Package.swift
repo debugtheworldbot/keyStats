@@ -61,14 +61,15 @@ let package = Package(
                 "Sync/SyncCrypto.swift",
                 "Sync/SyncStorage.swift",
                 "Sync/SyncTransport.swift",
-                "Sync/DisplayStatsAggregator.swift"
+                "Sync/DisplayStatsAggregator.swift",
+                "KeyboardLayout.swift"
             ]
         ),
         .testTarget(
             name: "KeyStatsCoreTests",
             dependencies: ["KeyStatsCore"],
             path: "KeyStatsTests",
-            sources: ["HourlyStatsTests.swift", "AppStatsTests.swift", "AppActivityTrackerTests.swift", "StatsModelsTests.swift", "UpdateCheckCoordinatorTests.swift", "SyncCoreTests.swift"]
+            sources: ["HourlyStatsTests.swift", "AppStatsTests.swift", "AppActivityTrackerTests.swift", "StatsModelsTests.swift", "UpdateCheckCoordinatorTests.swift", "SyncCoreTests.swift", "KeyboardLayoutTests.swift"]
         ),
         .target(
             name: "KeyStatsHelperLogic",
