@@ -1077,8 +1077,10 @@ public partial class App : System.Windows.Application
         {
             case PowerModes.Suspend:
                 Console.WriteLine("System suspend detected, flushing pending stats.");
-                StatsManager.Instance.FlushPendingSave();
                 InputMonitorService.Instance.ResetLastMousePosition();
+                // PBT_APMSUSPEND gives a short synchronous window before sleep; wait briefly
+                // so normal saves complete before suspend without ever hanging the UI thread.
+                ScheduleBackgroundFlush("power_suspend", TimeSpan.FromMilliseconds(1500));
                 break;
             case PowerModes.Resume:
                 ScheduleResumeRecovery("power_resume");
@@ -1092,13 +1094,48 @@ public partial class App : System.Windows.Application
         {
             case SessionSwitchReason.SessionLock:
                 Console.WriteLine("Session lock detected, flushing pending stats.");
-                StatsManager.Instance.FlushPendingSave();
+                ScheduleBackgroundFlush("session_lock", waitTimeout: null);
                 break;
             case SessionSwitchReason.SessionUnlock:
             case SessionSwitchReason.ConsoleConnect:
             case SessionSwitchReason.RemoteConnect:
                 ScheduleResumeRecovery($"session_{e.Reason}");
                 break;
+        }
+    }
+
+    private void ScheduleBackgroundFlush(string trigger, TimeSpan? waitTimeout)
+    {
+        if (_isExiting)
+        {
+            return;
+        }
+
+        // Capture the active StatsManager instance before offloading so a delayed task
+        // running during/after OnExit cannot recreate the singleton after Dispose().
+        var statsManager = StatsManager.Instance;
+        var flushTask = Task.Run(() =>
+        {
+            try
+            {
+                statsManager.FlushPendingSave();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Background flush failed ({trigger}): {ex}");
+            }
+        });
+
+        if (waitTimeout.HasValue)
+        {
+            try
+            {
+                flushTask.Wait(waitTimeout.Value);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Waiting for background flush failed ({trigger}): {ex}");
+            }
         }
     }
 

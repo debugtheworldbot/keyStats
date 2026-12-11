@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Timers;
 using KeyStats.Models;
 using Timer = System.Timers.Timer;
@@ -56,6 +57,10 @@ public class StatsManager : IDisposable
     private readonly string _settingsFilePath;
 
     private readonly object _lock = new();
+    // Serializes snapshot creation + durable disk replacement without holding _lock across disk I/O.
+    // Lock ordering is always PersistenceLock -> _lock (never the reverse).
+    private object _persistenceLock = new();
+    private object PersistenceLock => LazyInitializer.EnsureInitialized(ref _persistenceLock, static () => new object());
     private Timer? _saveTimer;
     private Timer? _midnightTimer;
     private Timer? _statsUpdateTimer;
@@ -108,7 +113,7 @@ public class StatsManager : IDisposable
 
         if (CurrentStats.Date.Date != DateTime.Today)
         {
-            SynchronizeCurrentDay(DateTime.Today, notifyStatsUpdate: false);
+            SynchronizeCurrentDay(notifyStatsUpdate: false);
         }
         else
         {
@@ -204,11 +209,12 @@ public class StatsManager : IDisposable
 
     private void OnKeyPressed(string keyName, string appName, string displayName)
     {
+        bool rolledOver;
         lock (_lock)
         {
             if (_isDisposed) return;
 
-            EnsureCurrentDay();
+            rolledOver = TryRolloverCurrentDayLocked();
             CurrentStats.KeyPresses++;
             if (!string.IsNullOrEmpty(keyName))
             {
@@ -222,6 +228,10 @@ public class StatsManager : IDisposable
         }
 
         RecordKeyForPeakKPS();
+        if (rolledOver)
+        {
+            PersistDayRolloverAfterLock();
+        }
         NotifyStatsUpdate();
         NotifyKeyPressThresholdIfNeeded();
         ScheduleSave();
@@ -229,16 +239,21 @@ public class StatsManager : IDisposable
 
     private void OnLeftClick(string appName, string displayName)
     {
+        bool rolledOver;
         lock (_lock)
         {
             if (_isDisposed) return;
 
-            EnsureCurrentDay();
+            rolledOver = TryRolloverCurrentDayLocked();
             CurrentStats.LeftClicks++;
             UpdateAppStats(appName, displayName, stats => stats.RecordLeftClick());
         }
 
         RecordClickForPeakCPS();
+        if (rolledOver)
+        {
+            PersistDayRolloverAfterLock();
+        }
         NotifyStatsUpdate();
         NotifyClickThresholdIfNeeded();
         ScheduleSave();
@@ -246,16 +261,21 @@ public class StatsManager : IDisposable
 
     private void OnRightClick(string appName, string displayName)
     {
+        bool rolledOver;
         lock (_lock)
         {
             if (_isDisposed) return;
 
-            EnsureCurrentDay();
+            rolledOver = TryRolloverCurrentDayLocked();
             CurrentStats.RightClicks++;
             UpdateAppStats(appName, displayName, stats => stats.RecordRightClick());
         }
 
         RecordClickForPeakCPS();
+        if (rolledOver)
+        {
+            PersistDayRolloverAfterLock();
+        }
         NotifyStatsUpdate();
         NotifyClickThresholdIfNeeded();
         ScheduleSave();
@@ -263,16 +283,21 @@ public class StatsManager : IDisposable
 
     private void OnMiddleClick(string appName, string displayName)
     {
+        bool rolledOver;
         lock (_lock)
         {
             if (_isDisposed) return;
 
-            EnsureCurrentDay();
+            rolledOver = TryRolloverCurrentDayLocked();
             CurrentStats.MiddleClicks++;
             UpdateAppStats(appName, displayName, stats => stats.RecordMiddleClick());
         }
 
         RecordClickForPeakCPS();
+        if (rolledOver)
+        {
+            PersistDayRolloverAfterLock();
+        }
         NotifyStatsUpdate();
         NotifyClickThresholdIfNeeded();
         ScheduleSave();
@@ -280,16 +305,21 @@ public class StatsManager : IDisposable
 
     private void OnSideBackClick(string appName, string displayName)
     {
+        bool rolledOver;
         lock (_lock)
         {
             if (_isDisposed) return;
 
-            EnsureCurrentDay();
+            rolledOver = TryRolloverCurrentDayLocked();
             CurrentStats.SideBackClicks++;
             UpdateAppStats(appName, displayName, stats => stats.RecordSideBackClick());
         }
 
         RecordClickForPeakCPS();
+        if (rolledOver)
+        {
+            PersistDayRolloverAfterLock();
+        }
         NotifyStatsUpdate();
         NotifyClickThresholdIfNeeded();
         ScheduleSave();
@@ -297,16 +327,21 @@ public class StatsManager : IDisposable
 
     private void OnSideForwardClick(string appName, string displayName)
     {
+        bool rolledOver;
         lock (_lock)
         {
             if (_isDisposed) return;
 
-            EnsureCurrentDay();
+            rolledOver = TryRolloverCurrentDayLocked();
             CurrentStats.SideForwardClicks++;
             UpdateAppStats(appName, displayName, stats => stats.RecordSideForwardClick());
         }
 
         RecordClickForPeakCPS();
+        if (rolledOver)
+        {
+            PersistDayRolloverAfterLock();
+        }
         NotifyStatsUpdate();
         NotifyClickThresholdIfNeeded();
         ScheduleSave();
@@ -314,12 +349,18 @@ public class StatsManager : IDisposable
 
     private void OnMouseMoved(double distance)
     {
+        bool rolledOver;
         lock (_lock)
         {
             if (_isDisposed) return;
 
-            EnsureCurrentDay();
+            rolledOver = TryRolloverCurrentDayLocked();
             CurrentStats.MouseDistance += distance;
+        }
+
+        if (rolledOver)
+        {
+            CompleteDayRolloverAfterLock(notifyStatsUpdate: true);
         }
 
         ScheduleMouseMoveIdleUpdate();
@@ -328,22 +369,23 @@ public class StatsManager : IDisposable
 
     private void OnMouseScrolled(double distance, string appName, string displayName)
     {
+        bool rolledOver;
         lock (_lock)
         {
             if (_isDisposed) return;
 
-            EnsureCurrentDay();
+            rolledOver = TryRolloverCurrentDayLocked();
             CurrentStats.ScrollDistance += Math.Abs(distance);
             UpdateAppStats(appName, displayName, stats => stats.AddScrollDistance(Math.Abs(distance)));
         }
 
+        if (rolledOver)
+        {
+            CompleteDayRolloverAfterLock(notifyStatsUpdate: true);
+        }
+
         ScheduleDebouncedStatsUpdate();
         ScheduleSave();
-    }
-
-    private void EnsureCurrentDay()
-    {
-        SynchronizeCurrentDay(DateTime.Today, notifyStatsUpdate: true);
     }
 
     private void RecordKeyForPeakKPS()
@@ -598,25 +640,35 @@ public class StatsManager : IDisposable
 
     private void SaveStats()
     {
-        lock (_lock)
+        lock (PersistenceLock)
         {
-            var statsSnapshot = CloneDailyStats(CurrentStats, CurrentStats.Date.Date);
-            // Mirror today's counters into the in-memory History dict so query paths
-            // that read from History stay in sync. The history *file* is no longer
-            // re-written here — past-day data only changes at day rollover / import /
-            // reset / shutdown, so writing it every 2s is wasted I/O.
-            RecordCurrentStatsToHistory();
-            // Serialize snapshot creation and file replacement together, including
-            // timer, rollover and shutdown saves, so older snapshots cannot win.
+            DailyStats statsSnapshot;
+            lock (_lock)
+            {
+                statsSnapshot = CloneDailyStats(CurrentStats, CurrentStats.Date.Date);
+                // Mirror today's counters into the in-memory History dict so query paths
+                // that read from History stay in sync. The history *file* is no longer
+                // re-written here — past-day data only changes at day rollover / import /
+                // reset / shutdown, so writing it every 2s is wasted I/O.
+                RecordCurrentStatsToHistory();
+            }
+
+            // Serialize snapshot creation and file replacement together under PersistenceLock
+            // so older snapshots cannot win while keeping disk I/O off _lock.
             WriteJsonDurable(_statsFilePath, statsSnapshot, "stats");
         }
     }
 
     private void SaveHistory()
     {
-        lock (_lock)
+        lock (PersistenceLock)
         {
-            var snapshot = CloneHistorySnapshot(History);
+            Dictionary<string, DailyStats> snapshot;
+            lock (_lock)
+            {
+                snapshot = CloneHistorySnapshot(History);
+            }
+
             WriteJsonDurable(_historyFilePath, snapshot, "history");
         }
     }
@@ -735,9 +787,18 @@ public class StatsManager : IDisposable
 
     private void FlushSettings()
     {
-        lock (_lock)
+        lock (PersistenceLock)
         {
-            WriteJsonDurable(_settingsFilePath, Settings, "settings");
+            byte[]? bytes;
+            lock (_lock)
+            {
+                bytes = TrySerializeJsonBytes(Settings, "settings");
+            }
+
+            if (bytes != null)
+            {
+                WriteBytesDurable(_settingsFilePath, bytes, "settings");
+            }
         }
     }
 
@@ -748,18 +809,38 @@ public class StatsManager : IDisposable
             ?? new AppSettings();
     }
 
+    private static byte[]? TrySerializeJsonBytes<T>(T value, string contextLabel)
+    {
+        try
+        {
+            // Serialize inside the try/catch — System.Text.Json throws on NaN/Infinity
+            // by default, and an autosave-thread escape would crash the app.
+            var json = JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true });
+            return Encoding.UTF8.GetBytes(json);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Error serializing {contextLabel}: {ex.Message}");
+            return null;
+        }
+    }
+
     private static void WriteJsonDurable<T>(string targetPath, T value, string contextLabel)
+    {
+        var bytes = TrySerializeJsonBytes(value, contextLabel);
+        if (bytes != null)
+        {
+            WriteBytesDurable(targetPath, bytes, contextLabel);
+        }
+    }
+
+    private static void WriteBytesDurable(string targetPath, byte[] bytes, string contextLabel)
     {
         var tempPath = targetPath + ".tmp";
         var backupPath = targetPath + ".bak";
 
         try
         {
-            // Serialize inside the try/catch — System.Text.Json throws on NaN/Infinity
-            // by default, and an autosave-thread escape would crash the app.
-            var json = JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true });
-            var bytes = Encoding.UTF8.GetBytes(json);
-
             // WriteThrough + Flush(true) ensures FlushFileBuffers is issued, so the
             // tmp file's data blocks are durable before we swap it in. Otherwise a
             // power loss right after Replace can leave a 0-byte / truncated target.
@@ -1176,10 +1257,11 @@ public class StatsManager : IDisposable
             _midnightTimer?.Dispose();
 
             var now = DateTime.Now;
-            var nextMidnight = DateTime.Today.AddDays(1);
+            var nextMidnight = now.Date.AddDays(1);
             var timeUntilMidnight = nextMidnight - now;
+            var intervalMs = Math.Max(1.0, timeUntilMidnight.TotalMilliseconds);
 
-            _midnightTimer = new Timer(timeUntilMidnight.TotalMilliseconds);
+            _midnightTimer = new Timer(intervalMs);
             _midnightTimer.Elapsed += (_, _) => PerformMidnightReset();
             _midnightTimer.AutoReset = false;
             _midnightTimer.Start();
@@ -1188,14 +1270,16 @@ public class StatsManager : IDisposable
 
     private void PerformMidnightReset()
     {
-        SynchronizeCurrentDay(DateTime.Now, notifyStatsUpdate: true);
+        // Schedule before synchronizing so crossing midnight between the two calls
+        // can never cancel a pending rollover without immediately synchronizing the new day.
         ScheduleNextMidnightReset();
+        SynchronizeCurrentDay(notifyStatsUpdate: true);
     }
 
     public void HandleSystemResume()
     {
-        SynchronizeCurrentDay(DateTime.Now, notifyStatsUpdate: true);
         ScheduleNextMidnightReset();
+        SynchronizeCurrentDay(notifyStatsUpdate: true);
     }
 
     public void ResetStats()
@@ -1221,42 +1305,14 @@ public class StatsManager : IDisposable
         LocalStatsReset?.Invoke();
     }
 
-    private void SynchronizeCurrentDay(DateTime targetDate, bool notifyStatsUpdate)
+    private void SynchronizeCurrentDay(bool notifyStatsUpdate)
     {
-        var normalizedTargetDate = targetDate.Date;
-        var changed = false;
-
+        bool changed;
         lock (_lock)
         {
-            var currentDate = CurrentStats.Date.Date;
-            if (currentDate == normalizedTargetDate)
-            {
-                return;
-            }
+            if (_isDisposed) return;
 
-            History[currentDate.ToString("yyyy-MM-dd")] = CloneDailyStats(CurrentStats, currentDate);
-
-            if (currentDate < normalizedTargetDate)
-            {
-                var missingDayCount = (normalizedTargetDate - currentDate).Days - 1;
-                if (missingDayCount > 0 && missingDayCount <= MaxMissingDayBackfillDays)
-                {
-                    for (var missingDate = currentDate.AddDays(1); missingDate < normalizedTargetDate; missingDate = missingDate.AddDays(1))
-                    {
-                        var key = missingDate.ToString("yyyy-MM-dd");
-                        if (!History.ContainsKey(key))
-                        {
-                            History[key] = new DailyStats(missingDate);
-                        }
-                    }
-                }
-            }
-
-            CurrentStats = new DailyStats(normalizedTargetDate);
-            _recentKeyTimestamps.Clear();
-            _recentClickTimestamps.Clear();
-            UpdateNotificationBaselines();
-            changed = true;
+            changed = TryRolloverCurrentDayLocked();
         }
 
         if (!changed)
@@ -1264,11 +1320,62 @@ public class StatsManager : IDisposable
             return;
         }
 
+        CompleteDayRolloverAfterLock(notifyStatsUpdate);
+    }
+
+    /// <summary>
+    /// Archives the previous day and initializes <see cref="CurrentStats"/> for <see cref="DateTime.Today"/>.
+    /// Sampling <see cref="DateTime.Today"/> inside <see cref="_lock"/> prevents a stale pre-midnight sample
+    /// from rolling today's stats backwards after another thread has already crossed midnight.
+    /// Caller must hold <see cref="_lock"/> and invoke <see cref="CompleteDayRolloverAfterLock"/> or
+    /// <see cref="PersistDayRolloverAfterLock"/> only after releasing <see cref="_lock"/>.
+    /// </summary>
+    private bool TryRolloverCurrentDayLocked()
+    {
+        var normalizedTargetDate = DateTime.Today;
+        var currentDate = CurrentStats.Date.Date;
+        if (currentDate == normalizedTargetDate)
+        {
+            return false;
+        }
+
+        History[currentDate.ToString("yyyy-MM-dd")] = CloneDailyStats(CurrentStats, currentDate);
+
+        if (currentDate < normalizedTargetDate)
+        {
+            var missingDayCount = (normalizedTargetDate - currentDate).Days - 1;
+            if (missingDayCount > 0 && missingDayCount <= MaxMissingDayBackfillDays)
+            {
+                for (var missingDate = currentDate.AddDays(1); missingDate < normalizedTargetDate; missingDate = missingDate.AddDays(1))
+                {
+                    var key = missingDate.ToString("yyyy-MM-dd");
+                    if (!History.ContainsKey(key))
+                    {
+                        History[key] = new DailyStats(missingDate);
+                    }
+                }
+            }
+        }
+
+        CurrentStats = new DailyStats(normalizedTargetDate);
+        _recentKeyTimestamps.Clear();
+        _recentClickTimestamps.Clear();
+        UpdateNotificationBaselines();
+        return true;
+    }
+
+    private void CompleteDayRolloverAfterLock(bool notifyStatsUpdate)
+    {
         if (notifyStatsUpdate)
         {
             NotifyStatsUpdate();
         }
 
+        PersistDayRolloverAfterLock();
+    }
+
+    private void PersistDayRolloverAfterLock()
+    {
         SaveStats();
         // Persist History too — past-day data just changed (today's counters were
         // archived and possibly missing days were back-filled).
@@ -2059,16 +2166,15 @@ public class StatsManager : IDisposable
 
     public void FlushPendingSave()
     {
-        StopActivityTimers();
-        StopMidnightTimer();
-
         lock (_lock)
         {
             if (_isDisposed) return;
 
+            // Only cancel pending disk-save debounce timers; leave UI refresh timers intact
+            // so a delayed background flush after unlock cannot drop queued UI updates.
+            StopTimer(_saveTimer);
+            StopTimer(_settingsSaveTimer);
             _pendingSave = false;
-            _pendingStatsUpdate = false;
-            _pendingMouseMoveUpdate = false;
             _pendingSettingsSave = false;
         }
 

@@ -194,6 +194,136 @@ public sealed class StatsPersistenceTests
         }
     }
 
+    [TestMethod]
+    public void InputRollover_RaisesStatsChangedWithoutHoldingStateLock()
+    {
+        using var directory = new TestDirectory();
+        var (manager, stateLock) = CreateRolloverTestManager(directory.Path, DateTime.Today.AddDays(-1));
+        var onKeyPressed = typeof(StatsManager).GetMethod("OnKeyPressed", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.IsNotNull(onKeyPressed);
+
+        var listenerObservedLockFree = false;
+        Action<StatsManager.StatsUpdateKind> handler = _ =>
+        {
+            // StatsChanged fires synchronously on the calling thread; asserting Monitor.IsEntered
+            // deterministically verifies _lock has been released without ThreadPool scheduling flakiness.
+            Assert.IsFalse(
+                Monitor.IsEntered(stateLock),
+                "StatsChanged must not fire while StatsManager._lock is held.");
+            listenerObservedLockFree = true;
+        };
+
+        manager.StatsChanged += handler;
+        try
+        {
+            onKeyPressed!.Invoke(manager, new object[] { "A", "notepad", "Notepad" });
+            Assert.IsTrue(listenerObservedLockFree);
+            Assert.AreEqual(DateTime.Today, manager.CurrentStats.Date.Date);
+            Assert.AreEqual(1, manager.CurrentStats.KeyPresses);
+        }
+        finally
+        {
+            manager.StatsChanged -= handler;
+            CleanupTestManagerTimers(manager, stateLock);
+        }
+    }
+
+    [TestMethod]
+    public void MouseMoveRollover_RaisesStatsChangedWithoutHoldingStateLock()
+    {
+        using var directory = new TestDirectory();
+        var (manager, stateLock) = CreateRolloverTestManager(directory.Path, DateTime.Today.AddDays(-1));
+        var onMouseMoved = typeof(StatsManager).GetMethod("OnMouseMoved", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.IsNotNull(onMouseMoved);
+
+        var listenerObservedLockFree = false;
+        Action<StatsManager.StatsUpdateKind> handler = _ =>
+        {
+            Assert.IsFalse(
+                Monitor.IsEntered(stateLock),
+                "Mouse rollover notification must not fire while StatsManager._lock is held.");
+            listenerObservedLockFree = true;
+        };
+
+        manager.StatsChanged += handler;
+        try
+        {
+            onMouseMoved!.Invoke(manager, new object[] { 12.5 });
+            Assert.IsTrue(listenerObservedLockFree);
+            Assert.AreEqual(DateTime.Today, manager.CurrentStats.Date.Date);
+            Assert.AreEqual(12.5, manager.CurrentStats.MouseDistance, 0.001);
+        }
+        finally
+        {
+            manager.StatsChanged -= handler;
+            CleanupTestManagerTimers(manager, stateLock);
+        }
+    }
+
+    [TestMethod]
+    public void FlushPendingSave_PreservesMidnightTimer()
+    {
+        using var directory = new TestDirectory();
+        var (manager, stateLock) = CreateRolloverTestManager(directory.Path, DateTime.Today);
+        var midnightTimer = new System.Timers.Timer(60_000) { AutoReset = false };
+        SetField(manager, "_midnightTimer", midnightTimer);
+        midnightTimer.Start();
+
+        try
+        {
+            manager.FlushPendingSave();
+            Assert.IsTrue(
+                midnightTimer.Enabled,
+                "FlushPendingSave (used on SessionLock/Suspend) must not stop the midnight rollover timer.");
+        }
+        finally
+        {
+            midnightTimer.Stop();
+            midnightTimer.Dispose();
+            CleanupTestManagerTimers(manager, stateLock);
+        }
+    }
+
+    private static (StatsManager Manager, object StateLock) CreateRolloverTestManager(string directoryPath, DateTime initialDate)
+    {
+        var manager = (StatsManager)FormatterServices.GetUninitializedObject(typeof(StatsManager));
+        var stateLock = new object();
+        SetField(manager, "_lock", stateLock);
+        SetField(manager, "_persistenceLock", new object());
+        SetField(manager, "_midnightTimerLock", new object());
+        SetField(manager, "_statsFilePath", Path.Combine(directoryPath, "daily_stats.json"));
+        SetField(manager, "_historyFilePath", Path.Combine(directoryPath, "history.json"));
+        SetField(manager, "_settingsFilePath", Path.Combine(directoryPath, "settings.json"));
+        SetField(manager, "_saveInterval", 60_000.0);
+        SetField(manager, "_statsUpdateDebounceInterval", 60_000.0);
+        SetField(manager, "_mouseMoveIdleUpdateInterval", 60_000.0);
+        SetField(manager, "_settingsSaveInterval", 60_000.0);
+        SetField(manager, "_recentKeyTimestamps", new Queue<DateTime>());
+        SetField(manager, "_recentClickTimestamps", new Queue<DateTime>());
+        SetField(manager, "<Settings>k__BackingField", new AppSettings { NotificationsEnabled = false });
+        SetField(manager, "<CurrentStats>k__BackingField", new DailyStats(initialDate) { KeyPresses = 10 });
+        SetField(manager, "<History>k__BackingField", new Dictionary<string, DailyStats>());
+        return (manager, stateLock);
+    }
+
+    private static void CleanupTestManagerTimers(StatsManager manager, object stateLock)
+    {
+        lock (stateLock)
+        {
+            SetField(manager, "_isDisposed", true);
+            SetField(manager, "_pendingSave", false);
+            SetField(manager, "_pendingStatsUpdate", false);
+            SetField(manager, "_pendingMouseMoveUpdate", false);
+            SetField(manager, "_pendingSettingsSave", false);
+            foreach (var timerField in new[] { "_saveTimer", "_statsUpdateTimer", "_mouseMoveUpdateTimer", "_settingsSaveTimer" })
+            {
+                var timer = typeof(StatsManager).GetField(timerField, BindingFlags.Instance | BindingFlags.NonPublic)
+                    ?.GetValue(manager) as System.Timers.Timer;
+                timer?.Dispose();
+            }
+        }
+    }
+
     private static void SetField(object target, string name, object value)
     {
         var field = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);

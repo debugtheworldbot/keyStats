@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using KeyStats.Helpers;
 using KeyStats.Models;
 using KeyStats.Services;
@@ -54,6 +56,9 @@ public class StatsPopupViewModel : ViewModelBase
     private string _historySummary = string.Format(KeyStats.Properties.Strings.History_TotalFormat, "0");
     private ObservableCollection<ChartDataPoint> _chartData = new();
     private ObservableCollection<ChartDataPoint>? _localChartData;
+    private int _pendingUpdateState; // 0 = none, 1 = MouseDistanceOnly, 2 = Full
+    private volatile bool _isCleanedUp;
+    private volatile bool _isUpdatesPaused;
 
     public string KeyPresses
     {
@@ -228,16 +233,106 @@ public class StatsPopupViewModel : ViewModelBase
 
     private void OnStatsChanged(StatsManager.StatsUpdateKind updateKind)
     {
-        Application.Current?.Dispatcher.Invoke(() =>
+        if (_isCleanedUp || _isUpdatesPaused)
         {
-            if (updateKind == StatsManager.StatsUpdateKind.MouseDistanceOnly)
+            return;
+        }
+
+        var requestedState = updateKind == StatsManager.StatsUpdateKind.MouseDistanceOnly ? 1 : 2;
+        int previousState;
+        while (true)
+        {
+            previousState = Volatile.Read(ref _pendingUpdateState);
+            if (previousState >= requestedState)
             {
-                UpdateStats();
                 return;
             }
 
+            if (Interlocked.CompareExchange(ref _pendingUpdateState, requestedState, previousState) == previousState)
+            {
+                break;
+            }
+        }
+
+        if (previousState != 0)
+        {
+            return;
+        }
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            Interlocked.Exchange(ref _pendingUpdateState, 0);
+            return;
+        }
+
+        DispatcherOperation? operation;
+        try
+        {
+            operation = dispatcher.BeginInvoke(new Action(() =>
+            {
+                var state = Interlocked.Exchange(ref _pendingUpdateState, 0);
+                if (_isCleanedUp || _isUpdatesPaused || state == 0)
+                {
+                    return;
+                }
+
+                if (state == 1)
+                {
+                    UpdateStats();
+                    return;
+                }
+
+                RefreshAllSections();
+            }), DispatcherPriority.Background);
+        }
+        catch
+        {
+            Interlocked.Exchange(ref _pendingUpdateState, 0);
+            return;
+        }
+
+        if (operation == null)
+        {
+            Interlocked.Exchange(ref _pendingUpdateState, 0);
+            return;
+        }
+
+        var abortHandled = 0;
+        void ClearOnAbort()
+        {
+            if (Interlocked.Exchange(ref abortHandled, 1) == 0)
+            {
+                Interlocked.Exchange(ref _pendingUpdateState, 0);
+            }
+        }
+
+        operation.Aborted += (_, _) => ClearOnAbort();
+        if (operation.Status == DispatcherOperationStatus.Aborted)
+        {
+            ClearOnAbort();
+        }
+    }
+
+    public void SetUpdatesPaused(bool paused)
+    {
+        if (_isUpdatesPaused == paused)
+        {
+            return;
+        }
+
+        _isUpdatesPaused = paused;
+        if (paused)
+        {
+            // Keep any in-flight DispatcherOperation as the sole owner of _pendingUpdateState;
+            // when it executes while paused it will clear the flag and skip refreshing.
+            return;
+        }
+
+        if (!_isCleanedUp)
+        {
             RefreshAllSections();
-        });
+        }
     }
 
     private void RefreshAllSections()
@@ -367,6 +462,8 @@ public class StatsPopupViewModel : ViewModelBase
 
     public void Cleanup()
     {
+        _isCleanedUp = true;
+        Interlocked.Exchange(ref _pendingUpdateState, 0);
         StatsManager.Instance.StatsChanged -= OnStatsChanged;
     }
 }

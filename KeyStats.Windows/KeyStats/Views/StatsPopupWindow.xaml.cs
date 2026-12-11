@@ -511,6 +511,7 @@ public partial class StatsPopupWindow : Window
         }
 
         PersistWindowModeBounds();
+        _viewModel.SetUpdatesPaused(true);
         e.Cancel = true;
         Hide();
     }
@@ -546,6 +547,7 @@ public partial class StatsPopupWindow : Window
 
         if (!IsVisible)
         {
+            _viewModel.SetUpdatesPaused(false);
             Show();
         }
 

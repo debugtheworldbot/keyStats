@@ -14,6 +14,7 @@ public sealed class ThemeManager : IDisposable
     public event Action? ThemeChanged;
 
     private bool _initialized;
+    private volatile bool _disposed;
 
     private ThemeManager() { }
 
@@ -21,6 +22,7 @@ public sealed class ThemeManager : IDisposable
     {
         if (_initialized) return;
         _initialized = true;
+        _disposed = false;
 
         IsDarkTheme = DetectSystemDarkTheme();
         ApplyTheme();
@@ -30,23 +32,28 @@ public sealed class ThemeManager : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
     }
 
     private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
-        if (e.Category != UserPreferenceCategory.General) return;
+        if (_disposed || e.Category != UserPreferenceCategory.General) return;
 
-        var isDark = DetectSystemDarkTheme();
-        if (isDark == IsDarkTheme) return;
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished) return;
 
-        IsDarkTheme = isDark;
-
-        Application.Current?.Dispatcher.Invoke(() =>
+        dispatcher.BeginInvoke(new Action(() =>
         {
+            if (_disposed) return;
+
+            var isDark = DetectSystemDarkTheme();
+            if (isDark == IsDarkTheme) return;
+
+            IsDarkTheme = isDark;
             ApplyTheme();
             ThemeChanged?.Invoke();
-        });
+        }));
     }
 
     private static bool DetectSystemDarkTheme()

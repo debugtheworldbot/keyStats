@@ -8,6 +8,7 @@ namespace KeyStats.Helpers;
 public static class ActiveWindowManager
 {
     private static readonly object _lock = new();
+    private static readonly uint CurrentProcessId = ResolveCurrentProcessId();
     private static readonly HashSet<string> HostProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "javaw",
@@ -119,7 +120,13 @@ public static class ActiveWindowManager
 
     private static ActiveAppInfo BuildAppInfo(IntPtr windowHandle, uint processId)
     {
-        var windowTitle = GetWindowTitle(windowHandle);
+        // Win32 GetWindowText/GetWindowTextLength sends a synchronous WM_GETTEXT message
+        // when the target HWND belongs to the current process. Skipping it for our own
+        // windows prevents a stalled UI thread from blocking ActiveWindowManager._lock
+        // and backing up ThreadPool input callbacks.
+        var windowTitle = processId == CurrentProcessId
+            ? string.Empty
+            : GetWindowTitle(windowHandle);
 
         // Use cached process identity when available to avoid expensive
         // Process.GetProcessById + FileVersionInfo on every window switch.
@@ -281,6 +288,12 @@ public static class ActiveWindowManager
         }
 
         return !GenericDisplayNames.Contains(normalized);
+    }
+
+    private static uint ResolveCurrentProcessId()
+    {
+        using var currentProcess = Process.GetCurrentProcess();
+        return unchecked((uint)currentProcess.Id);
     }
 
     private static string GetWindowTitle(IntPtr windowHandle)
