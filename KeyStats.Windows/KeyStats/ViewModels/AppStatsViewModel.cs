@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using KeyStats.Helpers;
 using KeyStats.Models;
 using KeyStats.Services;
@@ -47,6 +49,8 @@ public class AppStatsViewModel : ViewModelBase
     private string _keysHeader = KeyStats.Properties.Strings.AppStats_ColumnKeys;
     private string _clicksHeader = KeyStats.Properties.Strings.AppStats_ColumnClicks;
     private string _scrollHeader = KeyStats.Properties.Strings.AppStats_ColumnScroll;
+    private int _pendingRefresh;
+    private volatile bool _isCleanedUp;
 
     public ObservableCollection<AppStatsRowItem> AppStatsItems { get; } = new();
 
@@ -116,12 +120,70 @@ public class AppStatsViewModel : ViewModelBase
 
     public void Cleanup()
     {
+        _isCleanedUp = true;
+        Interlocked.Exchange(ref _pendingRefresh, 0);
         StatsManager.Instance.StatsUpdateRequested -= OnStatsUpdateRequested;
     }
 
     private void OnStatsUpdateRequested()
     {
-        Application.Current?.Dispatcher.Invoke(RefreshData);
+        if (_isCleanedUp)
+        {
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _pendingRefresh, 1) != 0)
+        {
+            return;
+        }
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            Interlocked.Exchange(ref _pendingRefresh, 0);
+            return;
+        }
+
+        DispatcherOperation? operation;
+        try
+        {
+            operation = dispatcher.BeginInvoke(new Action(() =>
+            {
+                Interlocked.Exchange(ref _pendingRefresh, 0);
+                if (_isCleanedUp)
+                {
+                    return;
+                }
+
+                RefreshData();
+            }), DispatcherPriority.Background);
+        }
+        catch
+        {
+            Interlocked.Exchange(ref _pendingRefresh, 0);
+            return;
+        }
+
+        if (operation == null)
+        {
+            Interlocked.Exchange(ref _pendingRefresh, 0);
+            return;
+        }
+
+        var abortHandled = 0;
+        void ClearOnAbort()
+        {
+            if (Interlocked.Exchange(ref abortHandled, 1) == 0)
+            {
+                Interlocked.Exchange(ref _pendingRefresh, 0);
+            }
+        }
+
+        operation.Aborted += (_, _) => ClearOnAbort();
+        if (operation.Status == DispatcherOperationStatus.Aborted)
+        {
+            ClearOnAbort();
+        }
     }
 
     private void OnSortRequested(object? parameter)
